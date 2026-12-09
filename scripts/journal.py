@@ -700,22 +700,47 @@ if __name__ == '__main__':
         cmd_init()
 
     elif cmd == 'add':
-        if len(argv) < 4:
-            print('Usage: journal.py add <category> <summary> <context> [--source X] [--tags a,b] [--refs 1,2]')
-            sys.exit(1)
-        category = argv[1]
-        summary = argv[2]
-        context = argv[3]
-        # <category> <summary> <context> are positional; a flag landing in one
-        # of those slots means the caller used flag syntax — the flag strings
-        # would be stored literally and the real values dropped (silent data loss).
-        if any(v.startswith('--') for v in (category, summary, context)):
-            print('journal.py add: <category> <summary> <context> are positional; flags come after them')
-            print('Usage: journal.py add <category> <summary> <context> [--source X] [--tags a,b] [--refs 1,2]')
-            sys.exit(1)
+        ADD_USAGE = ('Usage: journal.py add <category> <summary> <context> [--source X] [--tags a,b] [--refs 1,2]\n'
+                     "   or: journal.py add <category> --stdin [--source X] [--tags a,b] [--refs 1,2] <<'EOF'\n"
+                     '       <summary line>\n       <context...>\n       EOF')
+        # --stdin: summary = first line of stdin, context = the rest. Prose given as a shell
+        # argument is interpolated by the shell first: a markdown backtick or $(...) in a
+        # double-quoted summary EXECUTES, and an apostrophe ends a single-quoted one early.
+        # A quoted heredoc ('EOF') is never interpolated, so prose belongs there.
+        if len(argv) >= 3 and argv[2] == '--stdin':
+            if sys.stdin.isatty():
+                print('journal.py add --stdin: summary and context must come on stdin (a quoted heredoc)')
+                print(ADD_USAGE)
+                sys.exit(2)
+            text = sys.stdin.read()
+            lines = text.split('\n')
+            summary = lines[0].strip()
+            context = '\n'.join(lines[1:]).strip('\n')
+            if not summary:
+                print('journal.py add --stdin: empty summary (the first stdin line is the summary)')
+                sys.exit(2)
+            category = argv[1]
+            if category.startswith('--'):
+                print(ADD_USAGE)
+                sys.exit(1)
+            i = 3
+        else:
+            if len(argv) < 4:
+                print(ADD_USAGE)
+                sys.exit(1)
+            category = argv[1]
+            summary = argv[2]
+            context = argv[3]
+            # <category> <summary> <context> are positional; a flag landing in one
+            # of those slots means the caller used flag syntax — the flag strings
+            # would be stored literally and the real values dropped (silent data loss).
+            if any(v.startswith('--') for v in (category, summary, context)):
+                print('journal.py add: <category> <summary> <context> are positional; flags come after them')
+                print(ADD_USAGE)
+                sys.exit(1)
+            i = 4
         # Parse optional flags
         source = tags = refs = None
-        i = 4
         while i < len(argv):
             if argv[i] == '--source' and i + 1 < len(argv):
                 source = argv[i + 1]
@@ -728,7 +753,7 @@ if __name__ == '__main__':
                 i += 2
             else:
                 print(f'journal.py add: unrecognized argument: {argv[i]}')
-                print('Usage: journal.py add <category> <summary> <context> [--source X] [--tags a,b] [--refs 1,2]')
+                print(ADD_USAGE)
                 sys.exit(1)
         cmd_add(category, summary, context, source, tags, refs)
 

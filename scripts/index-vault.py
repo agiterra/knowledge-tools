@@ -414,13 +414,38 @@ if __name__ == '__main__':
         else:
             cmd_search_json(query, expanded_terms=expanded)
     elif cmd == 'update':
-        if len(args) < 4:
-            print('Usage: index-vault.py update <path> <summary> <keywords-csv> [related-csv]')
-            sys.exit(1)
-        fpath = args[1]
-        summary = args[2]
-        keywords = [k.strip() for k in args[3].split(',')]
-        related = [r.strip() for r in args[4].split(',')] if len(args) > 4 else []
+        UPDATE_USAGE = ('Usage: index-vault.py update <path> <summary> <keywords-csv> [related-csv]\n'
+                        "   or: index-vault.py update <path> --stdin <<'EOF'\n"
+                        '       <summary line>\n       <keywords-csv line>\n       [related-csv line]\n       EOF')
+        # --stdin keeps the prose summary out of shell arguments, where the shell would
+        # interpolate it first (backticks and $(...) execute; an apostrophe ends a '...' early).
+        if len(args) == 3 and args[2] == '--stdin':
+            if sys.stdin.isatty():
+                print('index-vault.py update --stdin: summary and keywords must come on stdin (a quoted heredoc)')
+                print(UPDATE_USAGE)
+                sys.exit(2)
+            lines = [l.strip() for l in sys.stdin.read().split('\n')]
+            while lines and not lines[-1]:
+                lines.pop()
+            if len(lines) < 2 or len(lines) > 3 or not lines[0] or not lines[1]:
+                print('index-vault.py update --stdin: expected 2-3 lines (summary, keywords-csv, [related-csv]); '
+                      f'got {len(lines)}')
+                print(UPDATE_USAGE)
+                sys.exit(2)
+            fpath = args[1]
+            summary = lines[0]
+            kw_csv = lines[1]
+            rel_csv = lines[2] if len(lines) > 2 else ''
+        else:
+            if len(args) < 4:
+                print(UPDATE_USAGE)
+                sys.exit(1)
+            fpath = args[1]
+            summary = args[2]
+            kw_csv = args[3]
+            rel_csv = args[4] if len(args) > 4 else ''
+        keywords = [k.strip() for k in kw_csv.split(',')]
+        related = [r.strip() for r in rel_csv.split(',') if r.strip()] if rel_csv else []
         cmd_update(fpath, summary, keywords, related)
     elif cmd == 'miss':
         if len(args) < 3:
