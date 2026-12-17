@@ -26,6 +26,9 @@ import os
 import sqlite3
 import sys
 
+import mlpython
+mlpython.ensure()  # brew python3 first on PATH lacks sentence_transformers (2026-12-17)
+
 import config
 
 # All paths relative to CWD (the agent's project root)
