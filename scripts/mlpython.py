@@ -32,8 +32,11 @@ def candidates() -> list:
     env = os.environ.get('KNOWLEDGE_PYTHON')
     out = [env] if env else []
     out += [c for c in CANDIDATES if c not in out]
-    me = os.path.realpath(sys.executable)
-    return [c for c in out if os.access(c, os.X_OK) and os.path.realpath(c) != me]
+    # Compare PATHS, not realpaths: a venv's bin/python3 is a symlink to the base interpreter, and the venv is
+    # known only by that path (pyvenv.cfg beside it). realpath made a venv KNOWLEDGE_PYTHON look like "me" and
+    # dropped it, so EC2 vectorize ran without the stack and left an empty vectors.db (2026-12-18).
+    me = os.path.abspath(sys.executable)
+    return [c for c in out if os.access(c, os.X_OK) and os.path.abspath(c) != me]
 
 
 def ensure(module: str = 'sentence_transformers') -> None:
