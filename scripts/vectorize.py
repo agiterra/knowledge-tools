@@ -304,6 +304,19 @@ def vectorize(force=False):
 # Incremental scan (mtime heuristic + content hash)
 # ---------------------------------------------------------------------------
 
+def _no_vault_vectors(vdb):
+    """True when vectors.db has no vault_vectors rows (or no table, or is not a readable database)."""
+    try:
+        conn = sqlite3.connect(vdb, timeout=5)
+        try:
+            return conn.execute('SELECT count(*) FROM vault_vectors').fetchone()[0] == 0
+        finally:
+            conn.close()
+    except sqlite3.Error as e:
+        sys.stderr.write(f'[vectorize] vectors.db unreadable ({e}); rebuilding\n')
+        return True
+
+
 def incremental_scan():
     """Scan for changes using mtime heuristic, then content-hash verify.
 
@@ -312,6 +325,12 @@ def incremental_scan():
     vdb = _vectors_db()
     if not os.path.exists(vdb):
         print('No vectors.db — running full build')
+        vectorize()
+        return
+    # A full build that died after creating the file (2026-12-18 EC2: no sentence_transformers) left an empty
+    # vectors.db NEWER than every vault file, and the mtime check below then said "Nothing changed" forever.
+    if _no_vault_vectors(vdb):
+        print('vectors.db holds no vault vectors — running full build')
         vectorize()
         return
 
