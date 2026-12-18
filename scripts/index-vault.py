@@ -33,6 +33,9 @@ Usage:
 
   # Show index stats
   python3 scripts/index-vault.py stats
+
+  # Drop entries whose file is gone (--dry-run lists them, changes nothing)
+  python3 scripts/index-vault.py prune [--dry-run]
 """
 
 import glob
@@ -348,6 +351,56 @@ def cmd_stats():
         pass
 
 
+def _confirmed_gone(path, rel_prefixes):
+    """True only when the OS says the path does not exist.
+
+    os.path.isfile() is also False for a path we may not read (another uid's tree,
+    an unmounted volume's parent): pruning on that would empty a live index. So only
+    FileNotFoundError/NotADirectoryError count as gone; any other error keeps the entry.
+
+    Keys are written as the vault dir was given: the default '.knowledge' makes them
+    relative to the project cwd. A relative key is checked only when it lies under a
+    relative vault dir that resolves from here (rel_prefixes); any other relative key
+    would resolve against the wrong directory, so it is kept.
+    """
+    if not os.path.isabs(path):
+        norm = os.path.normpath(path)
+        if not any(norm.startswith(pre + os.sep) for pre in rel_prefixes):
+            print(f'  keep (relative key outside the vault as given here): {path}', file=sys.stderr)
+            return False
+    try:
+        os.stat(path)
+        return False
+    except (FileNotFoundError, NotADirectoryError):
+        return True
+    except OSError as e:
+        print(f'  keep (cannot check: {type(e).__name__}: {e}): {path}', file=sys.stderr)
+        return False
+
+
+def cmd_prune(dry_run=False):
+    """Drop index entries whose file no longer exists. Returns the dropped paths."""
+    vault = config.vault_dir()
+    if not os.path.isdir(vault):
+        print(f'Error: vault dir not found: {vault} (refusing to prune against a missing vault)')
+        sys.exit(1)
+    index = load_index()
+    entries = index.get('entries', {})
+    total = len(entries)
+    rel_prefixes = [os.path.normpath(d) for d in config.vault_dirs()
+                    if not os.path.isabs(d) and os.path.isdir(d)]
+    gone = sorted(p for p in entries if _confirmed_gone(p, rel_prefixes))
+    for p in gone:
+        print(f'{"WOULD DROP" if dry_run else "DROP"}: {p}')
+    if gone and not dry_run:
+        for p in gone:
+            del entries[p]
+        save_index(index)
+    verb = 'would drop' if dry_run else 'dropped'
+    print(f'prune: {verb} {len(gone)} of {total} entries; {total - len(gone)} remain')
+    return gone
+
+
 # ---------------------------------------------------------------------------
 # CLI entry point
 # ---------------------------------------------------------------------------
@@ -366,6 +419,7 @@ Commands:
   miss <query> <expected> [reason]  Log a search miss
   misses                            Show miss log
   stats                             Show index statistics
+  prune [--dry-run]                 Drop entries whose file is gone
 """
 
 if __name__ == '__main__':
@@ -456,6 +510,12 @@ if __name__ == '__main__':
         cmd_misses()
     elif cmd == 'stats':
         cmd_stats()
+    elif cmd == 'prune':
+        extra = [a for a in args[1:] if a != '--dry-run']
+        if extra:
+            print('Usage: index-vault.py prune [--dry-run]')
+            sys.exit(1)
+        cmd_prune(dry_run='--dry-run' in args[1:])
     else:
         print(f'Unknown command: {cmd}')
         print(USAGE)
