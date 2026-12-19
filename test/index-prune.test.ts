@@ -49,12 +49,13 @@ describe("index-vault.py prune", () => {
     expect(r.out).toContain(`WOULD DROP: ${deadDir}`);
     expect(r.out).toContain("WOULD DROP: vault/gone-rel.md");
     expect(r.out).toContain("prune: would drop 3 of 7 entries; 4 remain");
+    expect(r.out).toContain("(unchecked, kept: 1 relative key(s) outside the vault as given here, 1 unreadable;");
     expect(readFileSync(idxPath, "utf8")).toBe(before);
   });
   test("drops only confirmed-gone entries; keeps unreadable and relative keys", () => {
     const r = run(["prune"]);
     expect(r.rc).toBe(0);
-    expect(r.out).toContain("prune: dropped 3 of 7 entries; 4 remain");
+    expect(r.out).toContain("prune: dropped 3 of 7 entries; 4 remain (unchecked, kept: 1 relative key(s)");
     expect(keys()).toEqual([live, locked, "rel/path.md", "vault/live.md"].sort());
     expect(r.err).toContain("keep (relative key outside the vault");
     expect(r.err).toContain("keep (cannot check: PermissionError");

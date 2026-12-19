@@ -351,7 +351,7 @@ def cmd_stats():
         pass
 
 
-def _confirmed_gone(path, rel_prefixes):
+def _confirmed_gone(path, rel_prefixes, kept=None):
     """True only when the OS says the path does not exist.
 
     os.path.isfile() is also False for a path we may not read (another uid's tree,
@@ -367,6 +367,8 @@ def _confirmed_gone(path, rel_prefixes):
         norm = os.path.normpath(path)
         if not any(norm.startswith(pre + os.sep) for pre in rel_prefixes):
             print(f'  keep (relative key outside the vault as given here): {path}', file=sys.stderr)
+            if kept is not None:
+                kept['relative'] += 1
             return False
     try:
         os.stat(path)
@@ -375,6 +377,8 @@ def _confirmed_gone(path, rel_prefixes):
         return True
     except OSError as e:
         print(f'  keep (cannot check: {type(e).__name__}: {e}): {path}', file=sys.stderr)
+        if kept is not None:
+            kept['unreadable'] += 1
         return False
 
 
@@ -389,7 +393,8 @@ def cmd_prune(dry_run=False):
     total = len(entries)
     rel_prefixes = [os.path.normpath(d) for d in config.vault_dirs()
                     if not os.path.isabs(d) and os.path.isdir(d)]
-    gone = sorted(p for p in entries if _confirmed_gone(p, rel_prefixes))
+    kept = {'relative': 0, 'unreadable': 0}
+    gone = sorted(p for p in entries if _confirmed_gone(p, rel_prefixes, kept))
     for p in gone:
         print(f'{"WOULD DROP" if dry_run else "DROP"}: {p}')
     if gone and not dry_run:
@@ -397,7 +402,14 @@ def cmd_prune(dry_run=False):
             del entries[p]
         save_index(index)
     verb = 'would drop' if dry_run else 'dropped'
-    print(f'prune: {verb} {len(gone)} of {total} entries; {total - len(gone)} remain')
+    summary = f'prune: {verb} {len(gone)} of {total} entries; {total - len(gone)} remain'
+    # Kept-unchecked entries were never tested, so the count above is a floor, not the
+    # number of gone files. Name them: a run with another cwd or --vault counts differently.
+    if kept['relative'] or kept['unreadable']:
+        summary += (f" (unchecked, kept: {kept['relative']} relative key(s) outside the vault"
+                    f" as given here, {kept['unreadable']} unreadable; run from the project dir"
+                    f" with the default vault to check relative keys)")
+    print(summary)
     return gone
 
 
