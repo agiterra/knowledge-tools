@@ -384,6 +384,26 @@ def cmd_dump():
     print(f'Dumped to {dump_path}')
 
 
+# FTS objects to strip from iterdump() output (see cmd_backup). Module-level so the test can
+# feed it both dump shapes without depending on which python runs the suite.
+# ⛔ The virtual table arrives in TWO shapes, by python version: 3.9 iterdump emits the literal
+# `CREATE VIRTUAL TABLE journal_fts ...`; 3.12 emits `PRAGMA writable_schema=ON;` then
+# `INSERT INTO sqlite_master(type,name,...)VALUES('table','journal_fts',...)`. Matching only the
+# first shape let the second through on EC2 (python 3.12.3), so the canonical CREATE appended
+# below collided: "malformed database schema (journal_fts) - table journal_fts already exists"
+# (Vacherin 1049194, 2026-12-20). The PRAGMA itself is left in: it is harmless on reload.
+_FTS_OBJ = re.compile(
+    r'^\s*(?:'
+    r'CREATE\s+VIRTUAL\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["\'`\[]?journal_fts\b'
+    r'|(?:CREATE\s+TABLE|INSERT\s+INTO)\s+["\'`\[]?journal_fts(?:_(?:data|idx|content|docsize|config))?\b'
+    r'|INSERT\s+INTO\s+["\'`\[]?sqlite_master["\'`\]]?\s*\([^)]*\)\s*VALUES\s*\(\s*\'[a-z]+\'\s*,'
+    r'\s*\'journal_fts(?:_(?:data|idx|content|docsize|config))?\''
+    r'|CREATE\s+TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?\s+["\'`\[]?journal_a[iud]\b'
+    r')',
+    re.I,
+)
+
+
 def cmd_backup():
     """Safe backup: dump to temp file, verify, then atomically replace.
 
@@ -426,14 +446,6 @@ def cmd_backup():
     # appended, referencing a table the dump never created, so reload died "no such table:
     # journal_fts" (Brioche 606820, her j:688 vault). Now the CREATE precedes the rebuild always,
     # and restoring a pre-FTS dump also UPGRADES the DB to have the index.
-    _FTS_OBJ = re.compile(
-        r'^\s*(?:'
-        r'CREATE\s+VIRTUAL\s+TABLE(?:\s+IF\s+NOT\s+EXISTS)?\s+["\'`\[]?journal_fts\b'
-        r'|(?:CREATE\s+TABLE|INSERT\s+INTO)\s+["\'`\[]?journal_fts(?:_(?:data|idx|content|docsize|config))?\b'
-        r'|CREATE\s+TRIGGER(?:\s+IF\s+NOT\s+EXISTS)?\s+["\'`\[]?journal_a[iud]\b'
-        r')',
-        re.I,
-    )
     raw_conn = sqlite3.connect(db)
     dump = '\n'.join(
         stmt for stmt in raw_conn.iterdump() if not _FTS_OBJ.match(stmt)
