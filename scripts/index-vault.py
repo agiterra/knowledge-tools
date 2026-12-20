@@ -38,11 +38,14 @@ Usage:
   python3 scripts/index-vault.py prune [--dry-run]
 """
 
+import contextlib
+import fcntl
 import glob
 import hashlib
 import json
 import os
 import sys
+import tempfile
 from datetime import datetime, timezone
 import config
 
@@ -63,20 +66,86 @@ def content_hash(text):
 
 
 def load_index():
-    """Load index from disk, or return empty structure."""
+    """Load index from disk. A missing file is a fresh, empty index.
+
+    An index that exists but does not parse is NOT empty: treating it as empty let the
+    next save write only its own entries (Vacherin 2026-12-20 02:08Z, 1145 -> 43, two
+    writers raced on an in-place write). Refuse loudly instead; nothing is written.
+    """
+    idx = _index_file()
     try:
-        with open(_index_file(), 'r') as f:
+        with open(idx, 'r') as f:
             return json.load(f)
-    except (FileNotFoundError, json.JSONDecodeError):
+    except FileNotFoundError:
         return {'version': 1, 'entries': {}}
+    except json.JSONDecodeError as e:
+        print(f'Error: {idx} exists but is not valid JSON ({e}). Refusing to treat it as an '
+              f'empty index: a save would then drop every entry. Nothing was written. Rebuild '
+              f'the index or restore the file, then re-run.', file=sys.stderr)
+        sys.exit(2)
+
+
+@contextlib.contextmanager
+def index_lock():
+    """Exclusive lock for a read-modify-write of the index, shared by EVERY writer.
+
+    kx-sweep's own mkdir lock covered only the sweep: a persona's boot `update` raced it
+    and one writer read a half-written file (2026-12-20). flock on a sidecar file
+    serializes all index-vault.py writers on the host, whatever started them.
+    """
+    meta = os.path.dirname(_index_file())
+    os.makedirs(meta, exist_ok=True)
+    lock_path = os.path.join(meta, '.semantic-index.lock')
+    fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o660)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        fcntl.flock(fd, fcntl.LOCK_UN)
+        os.close(fd)
 
 
 def save_index(index):
-    """Write index to disk, creating directories as needed."""
+    """Write index to disk atomically: temp file in the same dir, then rename over.
+
+    A reader never sees a partial file. The old file's mode and group carry over, so a
+    shared vault stays group-writable (the 2026-09-15 0644 lock-out). If the dir is not
+    writable by this uid, fall back to an in-place write (still under index_lock) and say so.
+    """
     idx = _index_file()
-    os.makedirs(os.path.dirname(idx), exist_ok=True)
-    with open(idx, 'w') as f:
-        json.dump(index, f, indent=2)
+    d = os.path.dirname(idx)
+    os.makedirs(d, exist_ok=True)
+    data = json.dumps(index, indent=2)
+    try:
+        st = os.stat(idx)
+    except FileNotFoundError:
+        st = None
+    try:
+        fd, tmp = tempfile.mkstemp(dir=d, prefix='.semantic-index.', suffix='.tmp')
+    except PermissionError as e:
+        print(f'Warning: cannot create a temp file in {d} ({e}); writing {idx} in place '
+              f'(not atomic: a concurrent reader may see a partial file).', file=sys.stderr)
+        with open(idx, 'w') as f:
+            f.write(data)
+        return
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        if st is not None:
+            os.chmod(tmp, st.st_mode & 0o7777)
+            if st.st_gid != os.stat(tmp).st_gid:
+                try:
+                    os.chown(tmp, -1, st.st_gid)
+                except PermissionError as e:
+                    print(f'Warning: could not keep group {st.st_gid} on {idx} ({e}); the '
+                          f'new file has this uid\'s group.', file=sys.stderr)
+        os.replace(tmp, idx)
+    except BaseException:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+        raise
 
 
 def vault_files():
@@ -136,17 +205,18 @@ def cmd_update(fpath, summary, keywords, related=None):
     if not os.path.isfile(fpath):
         print(f'Error: file not found: {fpath}')
         sys.exit(1)
-    index = load_index()
     with open(fpath, 'r') as f:
         text = f.read()
-    index['entries'][fpath] = {
-        'source_path': fpath,
-        'content_hash': content_hash(text),
-        'summary': summary,
-        'keywords': keywords,
-        'related': related or [],
-    }
-    save_index(index)
+    with index_lock():
+        index = load_index()
+        index['entries'][fpath] = {
+            'source_path': fpath,
+            'content_hash': content_hash(text),
+            'summary': summary,
+            'keywords': keywords,
+            'related': related or [],
+        }
+        save_index(index)
     print(f'Indexed: {fpath} ({len(keywords)} keywords)')
 
 
@@ -388,6 +458,11 @@ def cmd_prune(dry_run=False):
     if not os.path.isdir(vault):
         print(f'Error: vault dir not found: {vault} (refusing to prune against a missing vault)')
         sys.exit(1)
+    with index_lock():
+        return _prune_locked(dry_run)
+
+
+def _prune_locked(dry_run):
     index = load_index()
     entries = index.get('entries', {})
     total = len(entries)
