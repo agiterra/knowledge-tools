@@ -148,6 +148,20 @@ def save_index(index):
         raise
 
 
+def read_vault_text(fpath):
+    """Return fpath's text, or None when the bytes are not UTF-8 (a gzip or other binary file
+    saved under a .md name). The caller decides what None means; this logs the full error and
+    the path to stderr, never silently."""
+    with open(fpath, 'rb') as f:
+        data = f.read()
+    try:
+        return data.decode('utf-8')
+    except UnicodeDecodeError as e:
+        kind = ' (gzip data)' if data[:2] == b'\x1f\x8b' else ''
+        print(f'UNREADABLE: {fpath}: not UTF-8 text{kind}: {type(e).__name__}: {e}', file=sys.stderr)
+        return None
+
+
 def vault_files():
     """Find all markdown files in the vault and any extra_dirs."""
     files = []
@@ -165,10 +179,13 @@ def cmd_scan():
     index = load_index()
     files = vault_files()
     needs_indexing = []
+    unreadable = []
 
     for fpath in files:
-        with open(fpath, 'r') as f:
-            text = f.read()
+        text = read_vault_text(fpath)
+        if text is None:
+            unreadable.append(fpath)
+            continue
         h = content_hash(text)
         entry = index['entries'].get(fpath)
         if entry and entry.get('content_hash') == h:
@@ -185,6 +202,8 @@ def cmd_scan():
         print('All files indexed and up to date.')
     else:
         print(f'\n{len(needs_indexing)} file(s) need indexing.')
+    if unreadable:
+        print(f'{len(unreadable)} file(s) skipped: not UTF-8 text (paths and errors on stderr).')
 
     return needs_indexing
 
@@ -194,8 +213,10 @@ def cmd_file(fpath):
     if not os.path.isfile(fpath):
         print(f'Error: file not found: {fpath}')
         sys.exit(1)
-    with open(fpath, 'r') as f:
-        text = f.read()
+    text = read_vault_text(fpath)
+    if text is None:
+        print(f'Error: {fpath} is not UTF-8 text; refusing to index it.', file=sys.stderr)
+        sys.exit(1)
     print(text)
     print(f'\nContent hash: {content_hash(text)}')
 
@@ -205,8 +226,10 @@ def cmd_update(fpath, summary, keywords, related=None):
     if not os.path.isfile(fpath):
         print(f'Error: file not found: {fpath}')
         sys.exit(1)
-    with open(fpath, 'r') as f:
-        text = f.read()
+    text = read_vault_text(fpath)
+    if text is None:
+        print(f'Error: {fpath} is not UTF-8 text; refusing to index it.', file=sys.stderr)
+        sys.exit(1)
     with index_lock():
         index = load_index()
         index['entries'][fpath] = {
